@@ -53,7 +53,7 @@ def lookup_elevation(db: Session, lng: float, lat: float, parcel: Parcel | None)
 
     def load():
         pad = 0.003
-        content = dem_service.fetch_opentopography([lng - pad, lat - pad, lng + pad, lat + pad], OPENTOPOGRAPHY_DEFAULT_DEM)
+        content = dem_service.fetch_dem_raster([lng - pad, lat - pad, lng + pad, lat + pad], OPENTOPOGRAPHY_DEFAULT_DEM)
         _, path = storage.path_for("tmp", f"pt_{lng:.5f}_{lat:.5f}.tif")
         path.write_bytes(content)
         try:
@@ -61,8 +61,9 @@ def lookup_elevation(db: Session, lng: float, lat: float, parcel: Parcel | None)
         finally:
             path.unlink(missing_ok=True)
 
-    payload, _ = cached(db, f"opentopo_pt:{OPENTOPOGRAPHY_DEFAULT_DEM}:{lng:.5f}:{lat:.5f}", "opentopography", load)
-    return payload["z"], f"opentopography:{OPENTOPOGRAPHY_DEFAULT_DEM}"
+    origin, dataset = dem_service.provider_info(OPENTOPOGRAPHY_DEFAULT_DEM)
+    payload, _ = cached(db, f"dem_pt:{origin}:{dataset}:{lng:.5f}:{lat:.5f}", "dem_point", load)
+    return payload["z"], f"{origin}:{dataset}"
 
 
 def _parcel_for(db: Session, user: User, parcel_id: str | None) -> Parcel | None:

@@ -41,6 +41,8 @@ HTTP_RETRIES = int(os.getenv("HTTP_RETRIES", "3"))
 OPENTOPOGRAPHY_API_KEY = os.getenv("OPENTOPOGRAPHY_API_KEY", "")
 OPENTOPOGRAPHY_URL = os.getenv("OPENTOPOGRAPHY_URL", "https://portal.opentopography.org/API/globaldem")
 OPENTOPOGRAPHY_DEFAULT_DEM = os.getenv("OPENTOPOGRAPHY_DEFAULT_DEM", "COP30")
+# "opentopography" (requiere clave) o "copernicus" (Copernicus DEM 30 m desde AWS, sin clave).
+DEM_PROVIDER = os.getenv("DEM_PROVIDER", "opentopography").strip().lower()
 SOILGRIDS_URL = os.getenv("SOILGRIDS_URL", "https://rest.isric.org/soilgrids/v2.0/properties/query")
 WORLDCOVER_URL = os.getenv(
     "WORLDCOVER_URL",
