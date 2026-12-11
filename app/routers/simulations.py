@@ -118,7 +118,7 @@ def list_simulations(parcel_id: str, user: User = Depends(current_user), db: Ses
 def compare_scenarios(
     parcel_id: str,
     body: CompareIn,
-    user: User = Depends(require("simulate")),
+    user: User = Depends(require("results:view")),
     db: Session = Depends(get_db),
 ):
     parcel = visible_parcel(db, user, parcel_id)

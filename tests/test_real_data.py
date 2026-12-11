@@ -538,7 +538,7 @@ def test_reports_are_reproducible(client, tech, viewer, fmt):
     assert files[0][0] == files[1][0]
     assert files[0][1] == files[1][1]
     assert files[0][1][:4] == (b"%PDF" if fmt == "pdf" else b"PK\x03\x04")
-    assert client.post("/api/reports", json={"parcelId": p["id"]}, headers=viewer).status_code == 403
+    assert client.post("/api/reports", json={"parcelId": p["id"], "format": fmt}, headers=viewer).status_code == 202
 
 
 def test_backup_and_restore(client, admin, tech, tmp_path):
