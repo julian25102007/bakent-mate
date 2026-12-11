@@ -28,7 +28,6 @@ Role = Literal["admin", "technician", "analyst", "producer", "viewer"]
 
 class UserIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    matricula: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9-]+$")
     email: str = Field(min_length=3, max_length=190, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(min_length=8, max_length=200)
     role: Role
@@ -36,7 +35,6 @@ class UserIn(BaseModel):
 
 class UserPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    matricula: str | None = Field(default=None, min_length=3, max_length=20, pattern=r"^[A-Za-z0-9-]+$")
     email: str | None = Field(default=None, min_length=3, max_length=190, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str | None = Field(default=None, min_length=8, max_length=200)
     isActive: bool | None = None
@@ -48,7 +46,7 @@ class RolesIn(BaseModel):
 
 
 def admin_user_out(u: User) -> dict:
-    return {"id": u.id, "name": u.name, "email": u.email, "matricula": u.matricula, "role": u.role, "roles": [u.role], "isActive": u.is_active}
+    return {"id": u.id, "name": u.name, "email": u.email, "role": u.role, "roles": [u.role], "isActive": u.is_active}
 
 
 def _active_admins(db: Session) -> int:
@@ -63,15 +61,12 @@ def list_users(user: User = Depends(require("users:admin")), db: Session = Depen
 @router.post("/users", status_code=201)
 def create_user(body: UserIn, request: Request, user: User = Depends(require("users:admin")), db: Session = Depends(get_db)):
     email = body.email.strip().lower()
-    matricula = body.matricula.strip().upper()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "Ya existe un usuario con ese correo")
-    if db.scalar(select(User).where(User.matricula == matricula)):
-        raise HTTPException(409, "Ya existe un usuario con esa matrícula")
-    new = User(name=body.name.strip(), email=email, matricula=matricula, role=body.role, password_hash=hash_password(body.password))
+    new = User(name=body.name.strip(), email=email, role=body.role, password_hash=hash_password(body.password))
     db.add(new)
     db.flush()
-    audit(db, user, "user.create", "user", new.id, request, {"email": email, "matricula": matricula, "role": body.role})
+    audit(db, user, "user.create", "user", new.id, request, {"email": email, "role": body.role})
     db.commit()
     return admin_user_out(new)
 
@@ -89,11 +84,6 @@ def update_user(user_id: str, body: UserPatch, request: Request, user: User = De
         if db.scalar(select(User).where(User.email == email, User.id != target.id)):
             raise HTTPException(409, "Ya existe un usuario con ese correo")
         target.email = email
-    if changes.get("matricula"):
-        matricula = changes["matricula"].strip().upper()
-        if db.scalar(select(User).where(User.matricula == matricula, User.id != target.id)):
-            raise HTTPException(409, "Ya existe un usuario con esa matrícula")
-        target.matricula = matricula
     if changes.get("name"):
         target.name = changes["name"].strip()
     if changes.get("password"):

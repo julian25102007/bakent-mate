@@ -12,35 +12,26 @@ router = APIRouter()
 
 
 class LoginIn(BaseModel):
-    email: str | None = None
-    matricula: str | None = None
+    email: str
     password: str
 
 
 class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    matricula: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9-]+$")
     email: str = Field(min_length=3, max_length=190, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(min_length=8, max_length=200)
 
 
 def user_out(user: User) -> dict:
-    return {"id": user.id, "name": user.name, "email": user.email, "matricula": user.matricula, "role": user.role}
+    return {"id": user.id, "name": user.name, "email": user.email, "role": user.role}
 
 
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
-    # Se puede entrar con correo o con matrícula.
-    if body.matricula and body.matricula.strip():
-        identifier = {"matricula": body.matricula.strip().upper()}
-        user = db.scalar(select(User).where(User.matricula == body.matricula.strip().upper()))
-    elif body.email and body.email.strip():
-        identifier = {"email": body.email.strip().lower()}
-        user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
-    else:
-        raise HTTPException(422, "Indica correo o matrícula")
+    email = body.email.strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
     if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
-        audit(db, user, "auth.login_failed", "user", user.id if user else None, request, identifier)
+        audit(db, user, "auth.login_failed", "user", user.id if user else None, request, {"email": email})
         db.commit()
         raise HTTPException(401, "Credenciales inválidas")
     audit(db, user, "auth.login", "user", user.id, request)
@@ -52,12 +43,9 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
 def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     """Alta pública: crea una cuenta de consulta (viewer) e inicia sesión."""
     email = body.email.strip().lower()
-    matricula = body.matricula.strip().upper()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "Ya existe una cuenta con ese correo")
-    if db.scalar(select(User).where(User.matricula == matricula)):
-        raise HTTPException(409, "Ya existe una cuenta con esa matrícula")
-    user = User(name=body.name.strip(), email=email, matricula=matricula, role="viewer", password_hash=hash_password(body.password))
+    user = User(name=body.name.strip(), email=email, role="viewer", password_hash=hash_password(body.password))
     db.add(user)
     db.flush()
     audit(db, user, "auth.register", "user", user.id, request, {"email": email})
