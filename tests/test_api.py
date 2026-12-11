@@ -14,7 +14,6 @@ def create_parcel(client, headers, name="Parcela prueba"):
 
 def test_login_and_bad_password(client):
     assert client.post("/api/auth/login", json={"email": "admin@demo.mx", "password": "demo123"}).json()["user"]["role"] == "admin"
-    assert client.post("/api/auth/login", json={"matricula": "ADM001", "password": "demo123"}).json()["user"]["matricula"] == "ADM001"
     assert client.post("/api/auth/login", json={"email": "admin@demo.mx", "password": "mal"}).status_code == 401
 
 
@@ -137,11 +136,10 @@ def test_runoff_raster_and_delete(client, tech):
 
 def test_register_creates_viewer_and_logs_in(client):
     email = "nuevo.registro@example.com"
-    res = client.post("/api/auth/register", json={"name": "Nuevo", "matricula": "REG0001", "email": email, "password": "clave-segura-123"})
+    res = client.post("/api/auth/register", json={"name": "Nuevo", "email": email, "password": "clave-segura-123"})
     assert res.status_code == 201, res.text
     body = res.json()
     assert body["token"] and body["user"]["role"] == "viewer"
-    assert client.post("/api/auth/register", json={"name": "Otra", "matricula": "REG0002", "email": email, "password": "clave-segura-123"}).status_code == 409
+    assert client.post("/api/auth/register", json={"name": "Otra", "email": email, "password": "clave-segura-123"}).status_code == 409
     assert client.post("/api/auth/login", json={"email": email, "password": "clave-segura-123"}).status_code == 200
-    assert client.post("/api/auth/login", json={"matricula": "REG0001", "password": "clave-segura-123"}).status_code == 200
-    assert client.post("/api/auth/register", json={"name": "X", "matricula": "REG0003", "email": "malo", "password": "clave-segura-123"}).status_code == 422
+    assert client.post("/api/auth/register", json={"name": "X", "email": "malo", "password": "clave-segura-123"}).status_code == 422
