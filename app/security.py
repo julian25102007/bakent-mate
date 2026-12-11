@@ -22,12 +22,12 @@ ROLES = ("admin", "technician", "analyst", "producer", "viewer")
 PERMISSIONS = {
     "admin": {
         "parcel:write", "inputs:write", "simulate", "data:fetch", "rain:write", "reports",
-        "users:admin", "audit:read", "backups",
+        "users:admin", "audit:read", "backups", "results:view",
     },
-    "technician": {"parcel:write", "inputs:write", "simulate", "data:fetch", "rain:write", "reports"},
-    "analyst": {"simulate", "reports"},
-    "producer": {"parcel:write", "inputs:write", "data:fetch", "reports"},
-    "viewer": set(),
+    "technician": {"parcel:write", "inputs:write", "simulate", "data:fetch", "rain:write", "reports", "results:view"},
+    "analyst": {"simulate", "reports", "data:fetch", "results:view"},
+    "producer": {"parcel:write", "inputs:write", "reports", "results:view"},
+    "viewer": {"reports", "results:view"},
 }
 
 
