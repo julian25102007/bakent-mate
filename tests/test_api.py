@@ -132,3 +132,14 @@ def test_runoff_raster_and_delete(client, tech):
     assert client.get(strip_api(info["url"])).content[:4] == b"\x89PNG"
     assert client.delete(f"/api/parcels/{p['id']}", headers=tech).status_code == 204
     assert client.get(f"/api/parcels/{p['id']}", headers=tech).status_code == 404
+
+
+def test_register_creates_viewer_and_logs_in(client):
+    email = "nuevo.registro@example.com"
+    res = client.post("/api/auth/register", json={"name": "Nuevo", "email": email, "password": "clave-segura-123"})
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["token"] and body["user"]["role"] == "viewer"
+    assert client.post("/api/auth/register", json={"name": "Otra", "email": email, "password": "clave-segura-123"}).status_code == 409
+    assert client.post("/api/auth/login", json={"email": email, "password": "clave-segura-123"}).status_code == 200
+    assert client.post("/api/auth/register", json={"name": "X", "email": "malo", "password": "clave-segura-123"}).status_code == 422

@@ -1,12 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..audit import audit
 from ..db import get_db
 from ..models import User
-from ..security import PERMISSIONS, create_token, current_payload, current_user, revoke, verify_password
+from ..security import PERMISSIONS, create_token, current_payload, current_user, hash_password, revoke, verify_password
 
 router = APIRouter()
 
@@ -14,6 +14,12 @@ router = APIRouter()
 class LoginIn(BaseModel):
     email: str
     password: str
+
+
+class RegisterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=190, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(min_length=8, max_length=200)
 
 
 def user_out(user: User) -> dict:
@@ -29,6 +35,20 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         db.commit()
         raise HTTPException(401, "Credenciales inválidas")
     audit(db, user, "auth.login", "user", user.id, request)
+    db.commit()
+    return {"token": create_token(user), "user": user_out(user)}
+
+
+@router.post("/auth/register", status_code=201)
+def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
+    """Alta pública: crea una cuenta de consulta (viewer) e inicia sesión."""
+    email = body.email.strip().lower()
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(409, "Ya existe una cuenta con ese correo")
+    user = User(name=body.name.strip(), email=email, role="viewer", password_hash=hash_password(body.password))
+    db.add(user)
+    db.flush()
+    audit(db, user, "auth.register", "user", user.id, request, {"email": email})
     db.commit()
     return {"token": create_token(user), "user": user_out(user)}
 
