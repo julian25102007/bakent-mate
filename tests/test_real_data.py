@@ -497,12 +497,17 @@ def test_points_create_and_import(client, tech, monkeypatch):
 
 def test_user_admin_and_roles(client, admin, tech):
     assert client.get("/api/users", headers=tech).status_code == 403
-    u = client.post("/api/users", json={"name": "Nuevo", "email": "Nuevo@Campo.mx", "password": "secreto123", "role": "viewer"}, headers=admin)
-    assert u.status_code == 201 and u.json()["email"] == "nuevo@campo.mx"
+    u = client.post("/api/users", json={"name": "Nuevo", "matricula": "a0123456", "email": "Nuevo@Campo.mx", "password": "secreto123", "role": "viewer"}, headers=admin)
+    assert u.status_code == 201 and u.json()["email"] == "nuevo@campo.mx" and u.json()["matricula"] == "A0123456"
     uid = u.json()["id"]
-    assert client.post("/api/users", json={"name": "x", "email": "nuevo@campo.mx", "password": "secreto123", "role": "viewer"}, headers=admin).status_code == 409
+    assert client.post("/api/users", json={"name": "x", "matricula": "OTRA01", "email": "nuevo@campo.mx", "password": "secreto123", "role": "viewer"}, headers=admin).status_code == 409
+    assert client.post("/api/users", json={"name": "x", "matricula": "a0123456", "email": "otro@campo.mx", "password": "secreto123", "role": "viewer"}, headers=admin).status_code == 409
     login = lambda: client.post("/api/auth/login", json={"email": "nuevo@campo.mx", "password": "secreto123"})  # noqa: E731
     assert login().status_code == 200
+    # Puede entrar también con su matrícula (sin distinguir mayúsculas).
+    assert client.post("/api/auth/login", json={"matricula": "a0123456", "password": "secreto123"}).status_code == 200
+    assert client.post("/api/auth/login", json={"matricula": "A0123456", "password": "mal-clave-123"}).status_code == 401
+    assert client.post("/api/auth/login", json={"password": "secreto123"}).status_code == 422
     assert client.put(f"/api/users/{uid}/roles", json={"roles": ["technician"]}, headers=admin).json()["role"] == "technician"
     assert client.patch(f"/api/users/{uid}", json={"isActive": False}, headers=admin).json()["isActive"] is False
     assert login().status_code == 401
@@ -568,7 +573,7 @@ def test_backup_and_restore(client, admin, tech, tmp_path):
         version = con.execute("SELECT version_num FROM alembic_version").fetchone()[0]
     finally:
         con.close()
-    assert users >= 5 and version == "0002_real_data"
+    assert users >= 5 and version == "0003_matricula"
 
 
 def test_migration_stamps_legacy_database(tmp_path):
@@ -601,7 +606,7 @@ def test_migration_stamps_legacy_database(tmp_path):
     con = sqlite3.connect(db_path)
     try:
         assert con.execute("SELECT name, description FROM parcels").fetchone() == ("Vieja", None)
-        assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0002_real_data"
+        assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0003_matricula"
         assert con.execute("SELECT count(*) FROM land_cover_catalog").fetchone()[0] >= 11
     finally:
         con.close()
