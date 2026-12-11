@@ -10,6 +10,14 @@ SOURCES = {
         "url": "https://portal.opentopography.org/apidocs/",
         "kind": "estimated",
     },
+    "copernicus": {
+        "name": "Copernicus DEM 30 m (AWS Open Data)",
+        "datasets": ["COP30"],
+        "license": "Copernicus DEM (licencia Copernicus, uso libre con atribución)",
+        "attribution": "Elevación: Copernicus DEM © DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH 2014-2018, proporcionado bajo el programa COPERNICUS de la Unión Europea (AWS Open Data).",
+        "url": "https://registry.opendata.aws/copernicus-dem/",
+        "kind": "estimated",
+    },
     "upload": {
         "name": "DEM cargado por el usuario",
         "license": "La del archivo cargado",

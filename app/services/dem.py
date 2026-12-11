@@ -1,12 +1,14 @@
 """DEM reales: descarga desde OpenTopography, validación de GeoTIFF cargados y remuestreo a la malla de la parcela."""
 
 import math
+import os
 
 import numpy as np
 
 from ..config import (
     DEM_MAX_GRID,
     DEM_MIN_GRID,
+    DEM_PROVIDER,
     OPENTOPOGRAPHY_API_KEY,
     OPENTOPOGRAPHY_URL,
 )
@@ -39,6 +41,72 @@ def fetch_opentopography(bounds: list[float], demtype: str) -> bytes:
     if r.status_code != 200 or not r.content[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
         raise ExternalError(f"OpenTopography respondió {r.status_code}: {r.text[:300]}")
     return r.content
+
+
+COPERNICUS_BASE = "https://copernicus-dem-30m.s3.amazonaws.com"
+MAX_COPERNICUS_TILES = 9
+
+
+def _copernicus_name(lat: int, lon: int) -> str:
+    """Nombre de la tesela de 1°x1° cuyo vértice suroeste es (lat, lon)."""
+    ns = "N" if lat >= 0 else "S"
+    ew = "E" if lon >= 0 else "W"
+    return f"Copernicus_DSM_COG_10_{ns}{abs(lat):02d}_00_{ew}{abs(lon):03d}_00_DEM"
+
+
+def fetch_copernicus(bounds: list[float]) -> bytes:
+    """Mosaico del Copernicus DEM 30 m del bucket público de AWS (sin clave). Devuelve un GeoTIFF en bytes."""
+    os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif")
+    import rasterio
+    from rasterio.errors import RasterioIOError
+    from rasterio.io import MemoryFile
+    from rasterio.merge import merge
+
+    west, south, east, north = bounds
+    w, s = west - PAD_DEG, south - PAD_DEG
+    e, n = east + PAD_DEG, north + PAD_DEG
+    tiles = [(la, lo) for la in range(math.floor(s), math.ceil(n)) for lo in range(math.floor(w), math.ceil(e))]
+    if len(tiles) > MAX_COPERNICUS_TILES:
+        raise ExternalError("La parcela cubre demasiadas teselas de Copernicus; reduce su tamaño")
+    datasets = []
+    try:
+        for la, lo in tiles:
+            name = _copernicus_name(la, lo)
+            try:
+                datasets.append(rasterio.open(f"/vsicurl/{COPERNICUS_BASE}/{name}/{name}.tif"))
+            except RasterioIOError:
+                continue  # Las teselas sobre el mar no existen en el bucket.
+        if not datasets:
+            raise ExternalError("Copernicus DEM no tiene datos para esta zona")
+        mosaic, transform = merge(datasets, bounds=(w, s, e, n), nodata=datasets[0].nodata)
+        profile = datasets[0].profile
+        profile.update(driver="GTiff", height=mosaic.shape[1], width=mosaic.shape[2],
+                       transform=transform, count=mosaic.shape[0], compress="deflate")
+        for key in ("blockxsize", "blockysize", "tiled"):
+            profile.pop(key, None)
+        with MemoryFile() as mem:
+            with mem.open(**profile) as out:
+                out.write(mosaic)
+            return mem.read()
+    except RasterioIOError as exc:
+        raise ExternalError(f"No se pudo leer Copernicus DEM: {exc}")
+    finally:
+        for ds in datasets:
+            ds.close()
+
+
+def provider_info(demtype: str) -> tuple[str, str]:
+    """(origen, dataset) que se guarda con el DEM según el proveedor activo."""
+    if DEM_PROVIDER == "copernicus":
+        return "copernicus", "COP30"
+    return "opentopography", demtype
+
+
+def fetch_dem_raster(bounds: list[float], demtype: str) -> bytes:
+    """Descarga el DEM del proveedor activo (DEM_PROVIDER)."""
+    if DEM_PROVIDER == "copernicus":
+        return fetch_copernicus(bounds)
+    return fetch_opentopography(bounds, demtype)
 
 
 def inspect_geotiff(path) -> dict:

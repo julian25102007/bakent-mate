@@ -169,7 +169,7 @@ def _dem_fetch_job(db, job, parcel_id: str, dem_id: str, demtype: str) -> dict:
         raise JobError("La parcela ya no existe")
     try:
         progress(db, job, 0.1)
-        content = dem_service.fetch_opentopography(bounds_of(parcel.geometry), demtype)
+        content = dem_service.fetch_dem_raster(bounds_of(parcel.geometry), demtype)
         progress(db, job, 0.7)
         rel, path = storage.path_for("dem", parcel.id, f"{dem.id}.tif")
         path.write_bytes(content)
@@ -199,7 +199,8 @@ def fetch_dem(
     body = body or DemFetchIn()
     if body.demtype not in dem_service.DEM_TYPES:
         raise HTTPException(422, f"demtype debe ser uno de {sorted(dem_service.DEM_TYPES)}")
-    dem = DemFile(parcel_id=parcel.id, source="opentopography", dataset=body.demtype, status="pending", created_by=user.id,
+    origin, dataset = dem_service.provider_info(body.demtype)
+    dem = DemFile(parcel_id=parcel.id, source=origin, dataset=dataset, status="pending", created_by=user.id,
                   acquired_on=date.today())
     db.add(dem)
     audit(db, user, "dem.fetch", "parcel", parcel.id, request, {"demtype": body.demtype})
