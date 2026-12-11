@@ -1,18 +1,30 @@
 """Terreno de la parcela.
 
-MVP: el DEM es sintético y determinista (misma parcela, mismo terreno), igual que el mock del front.
-Para usar DEM reales, reemplaza `generate_dem` por una lectura de GeoTIFF (rasterio) recortada al polígono;
-el resto del pipeline (pendientes, dirección y acumulación de flujo, rutas) no cambia.
+Si la parcela tiene un DEM listo (OpenTopography o GeoTIFF cargado), se remuestrea a la malla de la
+parcela. Si no, y ALLOW_SYNTHETIC_DEM=true, se usa el terreno sintético determinista del MVP, marcado
+como `synthetic`. Sobre la malla se calculan: relleno de depresiones (priority-flood), pendientes,
+dirección de flujo D8 y acumulación. El resultado se guarda en `result_layers` (archivo .npz) y en memoria.
 """
 
 import hashlib
+import heapq
+import json
 import math
 
 import numpy as np
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import ALLOW_SYNTHETIC_DEM
+from ..models import DemFile, Parcel, ResultLayer
+from .. import storage
+from .geo import bounds_of
 
 SIZE = 60
 OFFSETS = [(-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1)]
 _cache: dict[str, dict] = {}
+ARRAYS = ("z_raw", "z", "slope", "dirs", "acc", "mask")
 
 
 def _hash01(text: str) -> float:
@@ -33,10 +45,11 @@ def generate_dem(parcel_id: str, size: int = SIZE) -> np.ndarray:
     return np.round(z, 1)
 
 
-def cell_size_m(west: float, south: float, east: float, north: float, size: int = SIZE) -> tuple[float, float]:
+def cell_size_m(west: float, south: float, east: float, north: float, shape: tuple[int, int] = (SIZE, SIZE)) -> tuple[float, float]:
+    h, w = shape
     lat = math.radians((south + north) / 2)
-    dx = (east - west) * 111320 * math.cos(lat) / (size - 1)
-    dy = (north - south) * 110574 / (size - 1)
+    dx = (east - west) * 111320 * math.cos(lat) / (w - 1)
+    dy = (north - south) * 110574 / (h - 1)
     return dx, dy
 
 
@@ -45,71 +58,192 @@ def slope_deg(z: np.ndarray, dx: float, dy: float) -> np.ndarray:
     return np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
 
 
-def d8(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Dirección de flujo D8 (índice plano del vecino de mayor caída) y acumulación de celdas."""
+def fill_depressions(z: np.ndarray, epsilon: float = 1e-4) -> np.ndarray:
+    """Relleno de depresiones priority-flood con pendiente mínima (Barnes et al., 2014).
+
+    El agua sale por el borde de la malla; cada celda interior queda con al menos un vecino más bajo.
+    """
     h, w = z.shape
-    flat = z.ravel()
-    direction = np.full(h * w, -1, dtype=np.int64)
-    for idx in range(h * w):
-        r, c = divmod(idx, w)
-        best_drop, best = 0.0, -1
+    filled = z.astype("float64").copy()
+    closed = np.zeros((h, w), dtype=bool)
+    heap: list[tuple[float, int, int]] = []
+    for r in range(h):
+        for c in (0, w - 1):
+            if not closed[r, c]:
+                closed[r, c] = True
+                heapq.heappush(heap, (filled[r, c], r, c))
+    for c in range(1, w - 1):
+        for r in (0, h - 1):
+            if not closed[r, c]:
+                closed[r, c] = True
+                heapq.heappush(heap, (filled[r, c], r, c))
+    while heap:
+        zc, r, c = heapq.heappop(heap)
         for dr, dc in OFFSETS:
             rr, cc = r + dr, c + dc
-            if 0 <= rr < h and 0 <= cc < w:
-                dist = math.sqrt(2) if dr and dc else 1.0
-                drop = (flat[idx] - flat[rr * w + cc]) / dist
-                if drop > best_drop:
-                    best_drop, best = drop, rr * w + cc
-        direction[idx] = best
+            if 0 <= rr < h and 0 <= cc < w and not closed[rr, cc]:
+                closed[rr, cc] = True
+                if filled[rr, cc] <= zc:
+                    filled[rr, cc] = zc + epsilon
+                heapq.heappush(heap, (filled[rr, cc], rr, cc))
+    return filled
 
+
+def d8(z: np.ndarray, dx: float = 1.0, dy: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """Dirección de flujo D8 (índice plano del vecino de mayor caída, -1 si sale) y acumulación de celdas."""
+    h, w = z.shape
+    padded = np.pad(z.astype("float64"), 1, constant_values=np.inf)
+    diag = math.hypot(dx, dy)
+    best_drop = np.zeros((h, w))
+    best = np.full((h, w), -1, dtype=np.int64)
+    rows, cols = np.indices((h, w))
+    for dr, dc in OFFSETS:
+        neighbor = padded[1 + dr : 1 + dr + h, 1 + dc : 1 + dc + w]
+        dist = diag if dr and dc else (dy if dr else dx)
+        drop = (z - neighbor) / dist
+        better = drop > best_drop
+        best_drop = np.where(better, drop, best_drop)
+        best = np.where(better, (rows + dr) * w + (cols + dc), best)
+    direction = best.ravel()
     acc = np.ones(h * w)
     # De mayor a menor elevación: cuando una celda se procesa, ya recibió toda su área aguas arriba.
-    for idx in np.argsort(-flat, kind="stable"):
+    for idx in np.argsort(-z.ravel(), kind="stable"):
         target = direction[idx]
         if target >= 0:
             acc[target] += acc[idx]
     return direction.reshape(h, w), acc.reshape(h, w)
 
 
-def terrain_for(parcel_id: str, geometry: dict) -> dict:
-    if parcel_id in _cache:
-        return _cache[parcel_id]
-    from .geo import bounds_of
+def polygon_mask(geometry: dict, bounds: list[float], shape: tuple[int, int]) -> np.ndarray:
+    from rasterio.features import geometry_mask
 
-    west, south, east, north = bounds_of(geometry)
-    z = generate_dem(parcel_id)
-    dx, dy = cell_size_m(west, south, east, north)
-    direction, acc = d8(z)
-    bundle = {
+    from .dem import grid_transform
+
+    mask = geometry_mask([geometry], out_shape=shape, transform=grid_transform(bounds, shape), invert=True, all_touched=True)
+    return mask if mask.any() else np.ones(shape, dtype=bool)
+
+
+def build(z_raw: np.ndarray, bounds: list[float], geometry: dict) -> dict:
+    west, south, east, north = bounds
+    dx, dy = cell_size_m(west, south, east, north, z_raw.shape)
+    z = fill_depressions(z_raw)
+    direction, acc = d8(z, dx, dy)
+    return {
         "bounds": [west, south, east, north],
+        "z_raw": z_raw,
         "z": z,
-        "slope": slope_deg(z, dx, dy),
+        "slope": slope_deg(z_raw, dx, dy),
         "dirs": direction,
         "acc": acc,
+        "mask": polygon_mask(geometry, bounds, z_raw.shape),
         "dx": dx,
         "dy": dy,
     }
-    _cache[parcel_id] = bundle
+
+
+def active_dem(db: Session, parcel_id: str) -> DemFile | None:
+    return db.scalar(
+        select(DemFile)
+        .where(DemFile.parcel_id == parcel_id, DemFile.status == "ready")
+        .order_by(DemFile.created_at.desc())
+        .limit(1)
+    )
+
+
+def _geometry_hash(geometry: dict) -> str:
+    return hashlib.sha256(json.dumps(geometry, sort_keys=True).encode()).hexdigest()[:12]
+
+
+_ACTIVE = object()
+
+
+def terrain_for(db: Session, parcel: Parcel, dem=_ACTIVE) -> dict:
+    """Terreno de la parcela con su DEM activo, o con el DEM indicado (para comparar periodos)."""
+    if dem is _ACTIVE:
+        dem = active_dem(db, parcel.id)
+    if dem is None and not ALLOW_SYNTHETIC_DEM:
+        raise HTTPException(409, "La parcela no tiene DEM. Descárgalo (POST /dem/fetch) o carga un GeoTIFF (POST /dem).")
+    dem_key = f"{dem.id if dem else 'synthetic'}:{_geometry_hash(parcel.geometry)}"
+    cache_key = f"{parcel.id}|{dem_key}"
+    if cache_key in _cache:
+        return _cache[cache_key]
+
+    bundle = _load_layer(db, parcel.id, dem_key)
+    if bundle is None:
+        bounds = bounds_of(parcel.geometry)
+        if dem is None:
+            z_raw = generate_dem(parcel.id)
+        else:
+            from .dem import grid_shape, read_to_grid
+
+            z_raw = np.round(read_to_grid(storage.resolve(dem.path), bounds, grid_shape(bounds, dem.resolution_m or 30)), 2)
+        bundle = build(z_raw, bounds, parcel.geometry)
+        _save_layer(db, parcel.id, dem_key, bundle)
+
+    if dem is None:
+        bundle["source"] = {"key": "synthetic", "kind": "estimated", "demId": None, "dataset": None, "nativeResolutionM": None}
+    else:
+        bundle["source"] = {
+            "key": dem.source,
+            "kind": "measured" if dem.source == "upload" else "estimated",
+            "demId": dem.id,
+            "dataset": dem.dataset,
+            "nativeResolutionM": dem.resolution_m,
+        }
+    _cache[cache_key] = bundle
     return bundle
 
 
+def _load_layer(db: Session, parcel_id: str, dem_key: str) -> dict | None:
+    row = db.scalar(select(ResultLayer).where(ResultLayer.parcel_id == parcel_id, ResultLayer.dem_key == dem_key))
+    if row is None:
+        return None
+    try:
+        with np.load(storage.resolve(row.path)) as data:
+            bundle = {k: data[k] for k in ARRAYS}
+            meta = json.loads(str(data["meta"]))
+    except (OSError, KeyError, ValueError):
+        db.delete(row)
+        db.commit()
+        return None
+    bundle["mask"] = bundle["mask"].astype(bool)
+    return {**bundle, **meta}
+
+
+def _save_layer(db: Session, parcel_id: str, dem_key: str, bundle: dict) -> None:
+    rel, path = storage.path_for("layers", parcel_id, dem_key.replace(":", "_") + ".npz")
+    meta = {"bounds": bundle["bounds"], "dx": bundle["dx"], "dy": bundle["dy"]}
+    with open(path, "wb") as fh:
+        np.savez_compressed(fh, **{k: bundle[k] for k in ARRAYS}, meta=json.dumps(meta))
+    variables = {
+        "elevation": {"unit": "m", "min": float(bundle["z_raw"].min()), "max": float(bundle["z_raw"].max())},
+        "slope": {"unit": "°", "min": float(bundle["slope"].min()), "max": float(bundle["slope"].max())},
+        "accumulation": {"unit": "celdas", "min": float(bundle["acc"].min()), "max": float(bundle["acc"].max())},
+    }
+    db.add(ResultLayer(parcel_id=parcel_id, dem_key=dem_key, variables=variables, path=rel))
+    db.commit()
+
+
 def forget_terrain(parcel_id: str) -> None:
-    _cache.pop(parcel_id, None)
+    for key in [k for k in _cache if k.startswith(parcel_id + "|")]:
+        _cache.pop(key, None)
+
+
+def lnglat_of(terrain: dict, idx: int) -> list[float]:
+    h, w = terrain["z"].shape
+    west, south, east, north = terrain["bounds"]
+    r, c = divmod(int(idx), w)
+    return [round(west + c / (w - 1) * (east - west), 6), round(north - r / (h - 1) * (north - south), 6)]
 
 
 def flow_paths(terrain: dict, percentile: float = 92) -> dict:
     """Celdas de alta acumulación como LineString desde la celda hacia su vecino de descenso."""
-    acc, dirs = terrain["acc"], terrain["dirs"]
-    h, w = acc.shape
-    west, south, east, north = terrain["bounds"]
-    threshold = np.percentile(acc, percentile)
-
-    def lnglat(idx: int) -> list[float]:
-        r, c = divmod(idx, w)
-        return [round(west + c / (w - 1) * (east - west), 6), round(north - r / (h - 1) * (north - south), 6)]
-
+    acc, dirs, mask = terrain["acc"], terrain["dirs"], terrain["mask"]
+    threshold = np.percentile(acc[mask], percentile)
+    w = acc.shape[1]
+    cell_ha = terrain["dx"] * terrain["dy"] / 10000
     features = []
-    rows, cols = np.where(acc >= threshold)
+    rows, cols = np.where((acc >= threshold) & mask)
     for r, c in zip(rows, cols):
         idx = int(r * w + c)
         target = int(dirs.ravel()[idx])
@@ -118,8 +252,8 @@ def flow_paths(terrain: dict, percentile: float = 92) -> dict:
         features.append(
             {
                 "type": "Feature",
-                "properties": {"accumulation": int(acc[r, c])},
-                "geometry": {"type": "LineString", "coordinates": [lnglat(idx), lnglat(target)]},
+                "properties": {"accumulation": int(acc[r, c]), "contributingAreaHa": round(float(acc[r, c]) * cell_ha, 3)},
+                "geometry": {"type": "LineString", "coordinates": [lnglat_of(terrain, idx), lnglat_of(terrain, target)]},
             }
         )
     return {"type": "FeatureCollection", "features": features}

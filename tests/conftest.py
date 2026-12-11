@@ -1,8 +1,13 @@
 import os
 import tempfile
 
-os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/test.db"
-os.environ["SECRET_KEY"] = "test-secret"
+TMP = tempfile.mkdtemp()
+# TEST_DATABASE_URL permite correr las mismas pruebas sobre PostgreSQL/PostGIS (ver CI).
+os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or f"sqlite:///{TMP}/test.db"
+os.environ["SECRET_KEY"] = "test-secret-key-with-at-least-32-characters"
+os.environ["STORAGE_DIR"] = f"{TMP}/storage"
+os.environ["JOB_MODE"] = "inline"
+os.environ["HTTP_RETRIES"] = "1"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -45,3 +50,13 @@ def viewer(client):
 @pytest.fixture(scope="session")
 def analyst(client):
     return auth_for(client, "analista@demo.mx")
+
+
+@pytest.fixture(scope="session")
+def admin(client):
+    return auth_for(client, "admin@demo.mx")
+
+
+def strip_api(url: str) -> str:
+    """Las URLs firmadas son absolutas (PUBLIC_API_URL); el cliente de pruebas usa la ruta."""
+    return url[url.index("/api/"):]
