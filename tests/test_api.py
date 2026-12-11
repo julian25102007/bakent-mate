@@ -3,7 +3,7 @@ import math
 import pytest
 
 from app.services.hydrology import scs_runoff
-from tests.conftest import POLYGON, auth_for
+from tests.conftest import POLYGON, auth_for, strip_api
 
 
 def create_parcel(client, headers, name="Parcela prueba"):
@@ -95,9 +95,13 @@ def test_terrain_mesh_and_rasters(client, tech):
     assert mesh["width"] == mesh["height"] == 60 and len(mesh["values"]) == 3600
     assert mesh["min"] <= mesh["max"]
     info = client.get(f"/api/parcels/{p['id']}/rasters/slope", headers=tech).json()
-    assert info["unit"] == "°" and info["url"].endswith("/rasters/slope/image.png")
-    png = client.get(f"/api/parcels/{p['id']}/rasters/slope/image.png")
+    assert info["unit"] == "°" and "/rasters/slope/image.png?" in info["url"]
+    assert mesh["source"]["key"] == "synthetic"
+    png = client.get(strip_api(info["url"]))
     assert png.status_code == 200 and png.content[:8] == b"\x89PNG\r\n\x1a\n"
+    # Sin firma, o con la firma alterada, la imagen no se entrega.
+    assert client.get(f"/api/parcels/{p['id']}/rasters/slope/image.png").status_code == 422
+    assert client.get(strip_api(info["url"]).replace("sig=", "sig=0")).status_code == 403
     assert client.get(f"/api/parcels/{p['id']}/rasters/humedad", headers=tech).status_code == 404
 
 
@@ -115,9 +119,8 @@ def test_risk_percentages_and_png(client, tech):
         r = client.get(f"/api/simulations/{sim['id']}/risk", params={"type": kind, "medium": 0.4, "high": 0.7}, headers=tech).json()
         assert [s["level"] for s in r["stats"]] == ["low", "medium", "high"]
         assert abs(sum(s["percent"] for s in r["stats"]) - 100) < 0.5
-        assert r["raster"]["url"].endswith(f"/risk/image.png?type={kind}&medium=0.4&high=0.7")
-    png = client.get(f"/api/simulations/{sim['id']}/risk/image.png", params={"type": "flood", "medium": 0.4, "high": 0.7})
-    assert png.content[:4] == b"\x89PNG"
+        assert f"/risk/image.png?type={kind}&medium=0.4&high=0.7&exp=" in r["raster"]["url"]
+        assert client.get(strip_api(r["raster"]["url"])).content[:4] == b"\x89PNG"
     assert client.get(f"/api/simulations/{sim['id']}/risk", params={"type": "flood", "medium": 0.8, "high": 0.2}, headers=tech).status_code == 422
 
 
@@ -126,6 +129,6 @@ def test_runoff_raster_and_delete(client, tech):
     sim = client.post(f"/api/parcels/{p['id']}/simulations", json={"intensityMmH": 20, "durationMin": 90}, headers=tech).json()
     info = client.get(f"/api/simulations/{sim['id']}/rasters/runoff", headers=tech).json()
     assert info["unit"] == "mm" and info["min"] <= info["max"]
-    assert client.get(f"/api/simulations/{sim['id']}/rasters/runoff/image.png").content[:4] == b"\x89PNG"
+    assert client.get(strip_api(info["url"])).content[:4] == b"\x89PNG"
     assert client.delete(f"/api/parcels/{p['id']}", headers=tech).status_code == 204
     assert client.get(f"/api/parcels/{p['id']}", headers=tech).status_code == 404

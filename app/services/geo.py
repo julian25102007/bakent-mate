@@ -52,3 +52,30 @@ def bounds_of(geometry: dict) -> list[float]:
     lngs = [p[0] for p in coords]
     lats = [p[1] for p in coords]
     return [min(lngs), min(lats), max(lngs), max(lats)]
+
+
+def check_parcel_size(area_m2: float) -> None:
+    from ..config import MAX_PARCEL_HA
+
+    if area_m2 <= 0:
+        raise HTTPException(422, "El polígono no tiene área")
+    if MAX_PARCEL_HA and area_m2 / 10000 > MAX_PARCEL_HA:
+        raise HTTPException(422, f"La parcela mide {area_m2 / 10000:.1f} ha; el máximo es {MAX_PARCEL_HA:g} ha")
+
+
+def representative_points(geometry: dict, max_points: int = 5) -> list[tuple[float, float]]:
+    """Punto interior representativo y, en parcelas grandes, puntos adicionales dentro del polígono."""
+    from shapely.geometry import Point, shape
+
+    poly = shape(geometry)
+    center = poly.representative_point()
+    points = [(center.x, center.y)]
+    if polygon_area_m2(geometry) > 25e4 and max_points > 1:
+        west, south, east, north = poly.bounds
+        for fx, fy in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)):
+            p = Point(west + fx * (east - west), south + fy * (north - south))
+            if poly.contains(p):
+                points.append((p.x, p.y))
+            if len(points) >= max_points:
+                break
+    return points
